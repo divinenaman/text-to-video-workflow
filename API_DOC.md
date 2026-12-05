@@ -180,7 +180,7 @@ A `stage` value of `-1` typically indicates initialization or pre-story generati
     *   `image_prompts` (list of strings, optional): Explicit list of image prompts to use.
     *   `image_urls` (list of strings, optional): Pre-generated image URLs to use, bypassing image generation for these.
     *   `bgm_name` (string, optional): Name of the background music. Can be used instead of `background_music_id`.
-    *   `tts_toolkit` (string, optional, default: "gtts"): Specifies the Text-to-Speech toolkit (e.g., "gtts", "edge_tts", "eleven_labs", "coqui").
+    *   `tts_toolkit` (string, optional, default: config `[TTS] TOOLKIT`, shipped as "edge_tts"): Specifies the Text-to-Speech toolkit (e.g., "gtts", "edge_tts", "eleven_labs", "coqui").
     *   `image_engine` (string, optional): Specifies the image generation model/engine (e.g., "goapi_midjourney").
     *   `video_engine` (string, optional): Specifies the video generation model/engine.
     *   `gen_video` (boolean, optional, default: `False`): If `True`, automatically triggers video rendering after draft generation.

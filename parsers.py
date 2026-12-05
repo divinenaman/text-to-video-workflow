@@ -132,7 +132,7 @@ draft_parser.add_argument(
     "gen_audio", type=str, action="append", required=False, help="Generate Audio!"
 )
 draft_parser.add_argument(
-    "tts_toolkit", type=str, required=False, default="gtts", help="Change TTS Toolkit!"
+    "tts_toolkit", type=str, required=False, default=None, help="Change TTS Toolkit! Defaults to config [TTS] TOOLKIT"
 )
 draft_parser.add_argument(
     "text_to_speech",

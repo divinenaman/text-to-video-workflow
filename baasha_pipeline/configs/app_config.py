@@ -6,7 +6,7 @@ auth_dir = os.path.join(file_dir, "..", "auth")
 app_config = {
     "default_keywords": "",
     "tmp_path": os.path.normpath(os.path.join(file_dir, "..", "tmp")),
-    "tts_toolkit": "gtts",
+    "tts_toolkit": "edge_tts",
     "tts_lang": "en",
     "image_engine": "cf_flux",
     "avatar_engine": "replicate_video_retalking",

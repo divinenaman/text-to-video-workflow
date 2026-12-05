@@ -30,6 +30,7 @@ valkey_client = redis.Redis(host="localhost", port=6379, db=0, decode_responses=
 
 from datetime import datetime, date, timedelta
 
+from voice_seed import seed_edge_voices
 from models import (
     AssetGenStages,
     BackgroundMusic,
@@ -210,6 +211,16 @@ def load_prod_env(app):
     app.app_context().push()
     # Create tables if they don't exist
     db.create_all()
+
+    # Preload free Edge TTS voices for the configured language (insert-only)
+    if config.getboolean("TTS", "SEED_EDGE_VOICES", fallback=True):
+        try:
+            seeded = seed_edge_voices(db.session, Voice, config.get("TTS", "LANG", fallback="en"))
+            if seeded:
+                logging.info(f"seeded {seeded} Edge TTS voices")
+        except Exception:
+            db.session.rollback()
+            logging.exception("Edge TTS voice seeding failed; continuing without it")
 
     # Supabase DB
     supa_url: str = config["SUPABASE"]["URL"]

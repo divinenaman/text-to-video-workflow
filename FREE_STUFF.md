@@ -7,8 +7,8 @@ account + free API key (or nothing at all).
 
 | Kind | Value | Where |
 | --- | --- | --- |
-| `voice_id` | `gtts` | `config.ini [TTS] TOOLKIT` |
-| `tts_toolkit` | `edge_tts` (neural voices + word timings) | `config.ini [TTS] TOOLKIT` or API arg |
+| `tts_toolkit` | `edge_tts` (default; neural voices + word timings) | `config.ini [TTS] TOOLKIT` or API arg |
+| `voice_id` | any preloaded Edge voice, e.g. `en-US-AriaNeural` | API arg; auto-cast picks one per character |
 | `avatar_engine` | `gooey_ai` | API arg |
 | `background_music_id` | `10` | API arg |
 | `primary_chatbot` | `groq` | `config.ini [PREFS] PRIMARY_CHATBOT` |
@@ -76,11 +76,17 @@ Notes:
 
 - `edge_tts` returns **word-level timings**, so subtitles skip the
   speech-to-text pass that `gtts` needs. Voices sound far more natural.
-- Pick a voice per draft by registering it, then passing its id as `voice_id`:
-  `curl -X POST localhost:5000/voices -H 'Content-Type: application/json'
-  -d '{"voice_id":"en-US-GuyNeural","voice_name":"Guy (Edge)","voice_sample":"","tts_toolkit":"edge_tts"}'`.
-  List all voices with `edge-tts --list-voices`. Any non-Edge `voice_id` uses
-  the default voice for `[TTS] LANG`.
+- `edge_tts` is the default `[TTS] TOOLKIT`.
+- On startup the API preloads every Edge voice for `[TTS] LANG` into the
+  `voices` table (47 for `en`, with gender, accent and personality tags), so
+  `GET /voices`, `voice_id` and automatic per-character voice casting work on
+  a fresh database. Insert-only: rows you created are never changed. Disable
+  with `[TTS] SEED_EDGE_VOICES = false`.
+- Only voices for `[TTS] LANG` are loaded because auto-casting does not filter
+  by language. Other voices can still be added through `POST /voices` with
+  `tts_toolkit: "edge_tts"` and the Edge short name as `voice_id`.
+- The voice list is bundled in `baasha_pipeline/data/edge_voices.json`; refresh
+  it with `python scripts/update_edge_voice_catalog.py`.
 - It is unofficial and can break: every failure falls back to `gtts`
   automatically.
 - Behind TLS-inspecting proxies (e.g. Zscaler) the first call fails
