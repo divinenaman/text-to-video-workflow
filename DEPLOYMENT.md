@@ -173,7 +173,15 @@ pip install -r requirements.txt
 # Download NLP models and corpora
 python -m textblob.download_corpora
 python nltk_download.py
+
+# Headless browser (Lottie rendering, image search, scraper) - same on macOS, Linux, Windows
+python -m playwright install chromium          # Linux/Docker: add --with-deps
 ```
+
+The pipeline drives Playwright **Chromium** by default. Set `BAASHA_BROWSER=firefox` or
+`BAASHA_BROWSER=webkit` to switch engines (install the matching browser with
+`python -m playwright install <engine>`). Lottie pages inline `static/lottie.min.js`,
+so rendering needs no CDN access.
 
 ### 4. Launch Valkey & Database Migrations
 
@@ -205,7 +213,7 @@ The system includes a Google ADK-powered AI Creative Director that interfaces wi
 ```bash
 python mcp_server.py
 ```
-This exposes the SSE (Server-Sent Events) interface on `http://localhost:8000/sse`.
+This exposes the MCP streamable-HTTP endpoint on `http://localhost:8000/mcp`.
 
 ### 2. Run Google ADK Agent
 ```bash

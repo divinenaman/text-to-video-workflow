@@ -24,6 +24,7 @@ import configparser
 import hashlib
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import urllib.request
@@ -83,14 +84,15 @@ def download(url: str, dest: str) -> str:
 
 def render_scene_frames(scene_docs: list, scenes_out: str, fps: int) -> list:
     """Render frames 0..min(window, op)-1 for each scene. Returns per-scene frame counts."""
-    from playwright.sync_api import sync_playwright
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    from baasha_pipeline import browser as browser_utils
 
     os.makedirs(scenes_out, exist_ok=True)
     counts: list = []
-    with sync_playwright() as p:
-        browser = p.firefox.launch()
+    with browser_utils.session() as browser:
         page = browser.new_page(viewport={"width": 400, "height": 400})
-        page.goto("file://" + RENDER_PAGE)
+        page.goto(pathlib.Path(RENDER_PAGE).as_uri())
         page.wait_for_function("window.__ready === true", timeout=30000)
 
         for i, doc in enumerate(scene_docs):
@@ -111,7 +113,6 @@ def render_scene_frames(scene_docs: list, scenes_out: str, fps: int) -> list:
                 got += 1
             counts.append(got)
             print(f"  scene {i}: {got} frames rendered (op={total})", flush=True)
-        browser.close()
     return counts
 
 
@@ -328,7 +329,7 @@ def main() -> None:
         )
 
     # ---- render scene frames
-    print("rendering scene frames via Playwright/firefox...", flush=True)
+    print("rendering scene frames via Playwright...", flush=True)
     scene_counts = render_scene_frames(scene_docs, os.path.join(outdir, "scenes"), fps)
 
     # ---- assemble output frame sequence

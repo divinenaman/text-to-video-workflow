@@ -9,6 +9,9 @@ RUN pip install --upgrade pip
 COPY requirements.txt .
 RUN pip install -q -r requirements.txt
 
+# Headless browser for Lottie rendering, image search and the scraper
+RUN python -m playwright install --with-deps chromium
+
 RUN python -m textblob.download_corpora
 
 COPY nltk_download.py .

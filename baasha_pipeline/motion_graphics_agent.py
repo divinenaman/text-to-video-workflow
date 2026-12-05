@@ -1,17 +1,18 @@
 import os
-from playwright.sync_api import sync_playwright, Playwright, Browser
+from playwright.sync_api import Playwright, Browser
 import json
 from . import chatbot as Chatbot
 from .prompts.splitters import markdown_parse
 from .logger import logging
 from . import errors, text_embeddings
+from . import browser as browser_utils
 import threading
 import requests
 import time
 
 
 class BrowserManager:
-    def __init__(self, headless=False):
+    def __init__(self, headless=True):
         self.headless = headless
         self.playwright: Playwright = None
         self.browser: Browser = None
@@ -20,17 +21,13 @@ class BrowserManager:
     def start(self):
         with self._lock:
             if not self.browser:
-                self.playwright = sync_playwright().start()
-                self.browser = self.playwright.firefox.launch(headless=self.headless)
+                self.playwright, self.browser = browser_utils.start(headless=self.headless)
 
     def stop(self):
         with self._lock:
-            if self.browser:
-                self.browser.close()
-                self.browser = None
-            if self.playwright:
-                self.playwright.stop()
-                self.playwright = None
+            browser_utils.stop(self.playwright, self.browser)
+            self.browser = None
+            self.playwright = None
 
     def get_page(self):
         if not self.browser:
@@ -142,7 +139,7 @@ def test_lottie(chatbot, browser_manager, lottie):
         <!DOCTYPE html>
         <html>
         <head>
-            <script src="https://cdnjs.cloudflare.com/ajax/libs/lottie-web/5.13.0/lottie.min.js"></script>
+            {browser_utils.lottie_script_tag()}
         </head>
         <body>
             <div id="lottie-container" style="width: 512px; height: 512px;"></div>

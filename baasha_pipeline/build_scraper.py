@@ -1,33 +1,42 @@
-from threading import ExceptHookArgs
-from pydantic import errors
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.firefox.options import Options
+from contextlib import contextmanager
+from typing import Any, Iterator, List
 
+from playwright.sync_api import Error as PlaywrightError
+
+from . import browser as browser_utils
 from . import chatbot as Chatbot
 from .logger import logging
 from .prompts.splitters import markdown_parse
 from . import errors
-import requests
-from bs4 import BeautifulSoup
-import json
-import time
 
-# Initialize Selenium WebDriver (make sure you have the correct driver executable)
-driver = None
+PAGE_LOAD_TIMEOUT_MS = 30_000
 
 
-def get_driver():
-    global driver
+@contextmanager
+def _page() -> Iterator[Any]:
+    """Fresh headless page per call.
 
-    firefox_options = Options()
-    firefox_options.add_argument("-headless")
+    Playwright sync objects are bound to the thread that created them and the
+    API server handles requests on many threads, so a module-global browser
+    (as the old Selenium driver was) is not safe here.
+    """
+    with browser_utils.session() as browser:
+        page = browser.new_page()
+        page.set_default_navigation_timeout(PAGE_LOAD_TIMEOUT_MS)
+        yield page
 
-    driver = webdriver.Firefox(options=firefox_options)
-    # page load timeout 5 sec
-    driver.set_page_load_timeout(5)
+
+def _goto(page: Any, url: str) -> None:
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+    except PlaywrightError as e:
+        # A slow page is still worth scraping with whatever has loaded.
+        logging.warning(f"build_scraper: navigation to {url} incomplete: {e}")
+
+
+def _run_js(page: Any, body: str) -> Any:
+    """Run a script body that ends in ``return ...`` (Selenium execute_script semantics)."""
+    return page.evaluate(f"() => {{\n{body}\n}}")
 
 
 def generate_js_query(chatbot, link, html, task):
@@ -61,19 +70,15 @@ def generate_js_query(chatbot, link, html, task):
     return (out, None)
 
 
-def fetch_and_clean_html(url, timeout=5):
+def fetch_and_clean_html(url: str, timeout: int = 5) -> str:
     """
-    Fetch HTML from a given URL and remove <head> and <script> tags.
+    Fetch the rendered <body> HTML of a page (first 5000 chars).
     """
 
-    if not driver:
-        get_driver()
-
-    driver.get(url)
-    time.sleep(timeout)
-
-    ele = driver.find_element(By.TAG_NAME, "body")
-    html = ele.get_attribute("innerHTML")
+    with _page() as page:
+        _goto(page, url)
+        page.wait_for_timeout(timeout * 1000)
+        html = page.inner_html("body")
 
     if len(html) > 5000:
         html = html[0:5000]
@@ -81,27 +86,25 @@ def fetch_and_clean_html(url, timeout=5):
     return html
 
 
-def run_scraper(url, scraper_script, pages):
+def run_scraper(url: str, scraper_script: str, pages: int) -> List[Any]:
 
     fetch_content = scraper_script + "\nreturn scraperData.fetchContent()"
     onload_content = scraper_script + "\nreturn scraperData.onloadComplete()"
     next_page = scraper_script + "\nreturn scraperData.nextPage()"
 
-    if not driver:
-        get_driver()
+    result: List[Any] = []
 
-    driver.get(url)
-    time.sleep(5)
+    with _page() as page:
+        _goto(page, url)
+        page.wait_for_timeout(5000)
 
-    result = []
-
-    for i in range(pages):
-        if i > 0:
-            driver.execute_script(next_page)
-            time.sleep(10)
-        loaded = driver.execute_script(onload_content)
-        data = driver.execute_script(fetch_content)
-        result.append(data)
+        for i in range(pages):
+            if i > 0:
+                _run_js(page, next_page)
+                page.wait_for_timeout(10000)
+            _run_js(page, onload_content)
+            data = _run_js(page, fetch_content)
+            result.append(data)
 
     return result
 
@@ -125,7 +128,7 @@ def build_and_run_generic_scraper(task, link, pages=3):
     out, _ = generate_js_query(chatbot, link, html, task)
 
     if not out:
-        logging.warn(f"scrape script not generared / empty")
+        logging.warning("scrape script not generated / empty")
         return None, None
 
     result = run_scraper(link, out, pages)

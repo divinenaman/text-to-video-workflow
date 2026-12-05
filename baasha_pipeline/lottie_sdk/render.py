@@ -14,12 +14,11 @@ from typing import List, Optional, Sequence, Tuple
 
 from ..logger import logging
 from .. import errors
-
-_LOTTIE_CDN = "https://cdnjs.cloudflare.com/ajax/libs/lottie-web/5.13.0/lottie.min.js"
+from .. import browser as browser_utils
 
 
 class LottieBrowserManager:
-    """Thread-safe lazy Playwright Firefox manager (mirrors motion_graphics_agent)."""
+    """Thread-safe lazy Playwright browser manager (engine: ``browser.engine_name()``)."""
 
     def __init__(self, headless: bool = True):
         self.headless = headless
@@ -30,20 +29,14 @@ class LottieBrowserManager:
     def start(self):
         with self._lock:
             if not self._browser:
-                from playwright.sync_api import sync_playwright
-
-                self._playwright = sync_playwright().start()
-                self._browser = self._playwright.firefox.launch(headless=self.headless)
+                self._playwright, self._browser = browser_utils.start(headless=self.headless)
         return self
 
     def stop(self):
         with self._lock:
-            if self._browser:
-                self._browser.close()
-                self._browser = None
-            if self._playwright:
-                self._playwright.stop()
-                self._playwright = None
+            browser_utils.stop(self._playwright, self._browser)
+            self._browser = None
+            self._playwright = None
 
     def get_page(self):
         if not self._browser:
@@ -62,7 +55,7 @@ def _seek_html(lottie_json: dict, frame: int) -> str:
     return f"""
     <!DOCTYPE html>
     <html><head>
-    <script src="{_LOTTIE_CDN}"></script>
+    {browser_utils.lottie_script_tag()}
     <style>html,body{{margin:0;padding:0;background:#fff;overflow:hidden}}
     #c{{width:{lottie_json.get('w', 512)}px;height:{lottie_json.get('h', 512)}px}}</style>
     </head><body>
@@ -119,7 +112,7 @@ def render_frame(
                 if png:
                     return png
                 last_err = RuntimeError("empty screenshot")
-            except Exception as e:  # CDN fetch / paint race / lottie load flake
+            except Exception as e:  # lottie load / paint race flake
                 last_err = e
             finally:
                 if page is not None:
