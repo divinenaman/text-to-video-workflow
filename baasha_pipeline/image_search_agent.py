@@ -3,12 +3,12 @@ from playwright.sync_api import Page, Locator, Playwright, Browser
 from urllib.parse import urljoin, urlparse, unquote
 import json
 from . import chatbot as Chatbot
+from .configs import app_config
 from .prompts.splitters import markdown_parse
 from .logger import logging
 from . import errors, text_embeddings
 from . import browser as browser_utils
 import time
-import atexit
 import threading
 import os
 import re
@@ -585,20 +585,21 @@ def find_image_focus_direction(images, chatbot: Chatbot.ChatInterface):
     return output
 
 
-_shared_browser_manager: BrowserManager = None
-_shared_browser_lock = threading.Lock()
+_thread_browsers = threading.local()
 
 
 def get_shared_browser_manager():
-    """Process-wide lazy browser so repeated visual calls skip the 2-5s
-    Firefox relaunch. Closed via atexit."""
-    global _shared_browser_manager
-    with _shared_browser_lock:
-        if _shared_browser_manager is None:
-            _shared_browser_manager = BrowserManager()
-            _shared_browser_manager.start()
-            atexit.register(_shared_browser_manager.stop)
-    return _shared_browser_manager
+    """Lazy browser reused by the calling thread, so repeated visual calls skip
+    the 2-5s relaunch. Playwright's sync API is bound to the thread that
+    started it, so a process-wide browser fails with "Cannot switch to a
+    different thread" under the search thread pools. The browser process ends
+    with the worker process."""
+    manager = getattr(_thread_browsers, "manager", None)
+    if manager is None:
+        manager = BrowserManager()
+        manager.start()
+        _thread_browsers.manager = manager
+    return manager
 
 
 DDGS_MIN_WIDTH = 500
@@ -783,21 +784,26 @@ def search_visual(q, chatbot: Chatbot.ChatInterface):
     return src, val.get("color")
 
 
-SUMMARIZE_CHATBOT = os.environ.get(
-    "SUMMARIZE_CHATBOT",
-    "gemini_rest#gemini-3.5-flash-lite, groq",
-)
+def summarizer_chatbot_spec() -> str:
+    """SUMMARIZE_CHATBOT env, else [PREFS] SUMMARIZE_CHATBOT, else PRIMARY_CHATBOT."""
+    cfg = app_config.get()
+    return (
+        os.environ.get("SUMMARIZE_CHATBOT")
+        or cfg.get("chatbot_summarizer")
+        or cfg.get("primary_chatbot")
+    )
 
 
 def new_summarizer_chatbot(fallback: Chatbot.ChatInterface = None):
-    """Dedicated cheap/fast chatbot for search-grounding summaries, independent
-    of the primary chatbot chain. A fresh instance per call avoids shared state
-    under concurrent summarization. Falls back to `fallback` if unavailable."""
+    """Dedicated chatbot for search-grounding summaries. A fresh instance per
+    call avoids shared state under concurrent summarization. Falls back to
+    `fallback` if it cannot be created."""
+    spec = summarizer_chatbot_spec()
     try:
-        return Chatbot.ChatInterface(SUMMARIZE_CHATBOT)
+        return Chatbot.ChatInterface(spec)
     except Exception as e:
         logging.error(
-            f"summarizer chatbot '{SUMMARIZE_CHATBOT}' init failed: {e}, "
+            f"summarizer chatbot '{spec}' init failed: {e}, "
             "falling back to caller chatbot"
         )
         return fallback

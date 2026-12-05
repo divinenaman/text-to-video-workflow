@@ -8,6 +8,7 @@ app_config = {
     "tmp_path": os.path.normpath(os.path.join(file_dir, "..", "tmp")),
     "tts_toolkit": "edge_tts",
     "tts_lang": "en",
+    "tts_voice_locale": "",
     "image_engine": "cf_flux",
     "avatar_engine": "replicate_video_retalking",
     "gen_video_conf": "v4",
@@ -16,6 +17,7 @@ app_config = {
     "primary_chatbot": "ollama#deepseek-r1:1.5b",
     "chatbot_codegen": "",
     "chatbot_judge": "",
+    "chatbot_summarizer": "",
     "auth": {
         "playgroundAI_cookie": None,
         "eleven_labs_key": None,

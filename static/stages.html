@@ -1001,6 +1001,20 @@
         // Initialize lucide icons at boot
         lucide.createIcons();
 
+        // Story lines are strings, or {character, text} objects for conversation drafts.
+        function getSceneLines(videoData, draft) {
+            const raw = videoData.text || (draft.story || '').split('\n').filter(s => s.trim());
+            return raw.map(item => (item && typeof item === 'object')
+                ? { text: String(item.text || ''), character: item.character || item.speaker || '' }
+                : { text: String(item), character: '' });
+        }
+
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[c]);
+        }
+
         function getQueryParams() {
             const params = new URLSearchParams(window.location.search);
             return {
@@ -1239,14 +1253,15 @@
             }
 
             const videoData = currentDraft._video_data || {};
-            const textArray = videoData.text || currentDraft.story.split('\n').filter(s => s.trim());
+            const sceneLines = getSceneLines(videoData, currentDraft);
+            const textArray = sceneLines.map(l => l.text);
             const stylingArray = videoData.text_styling || [];
             const cinematicArray = videoData.cinematic || [];
 
             content.innerHTML = textArray.map((txt, i) => {
                 const styleMeta = stylingArray[i] || {};
                 const cinematic = cinematicArray[i] || {};
-                const charName = cinematic.speaker || styleMeta.character || "";
+                const charName = cinematic.speaker || styleMeta.character || sceneLines[i]?.character || "";
                 const duration = styleMeta.duration || cinematic.duration || 3.0;
 
                 const leftCol = `
@@ -1257,7 +1272,7 @@
                             ${cinematic.shot_type ? `<span class="meta-badge badge-type" style="background: rgba(234, 179, 8, 0.15); color: #facc15;"><i data-lucide="camera" style="width: 10px; height: 10px;"></i> ${cinematic.shot_type}</span>` : ''}
                             ${cinematic.location_id ? `<span class="meta-badge badge-location" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8;"><i data-lucide="map-pin" style="width: 10px; height: 10px;"></i> ${cinematic.location_id}</span>` : ''}
                         </div>
-                        <p class="scene-text" style="font-weight: 500;">${cinematic.motion_prompt || txt}</p>
+                        <p class="scene-text" style="font-weight: 500;">${escapeHtml(cinematic.motion_prompt || txt)}</p>
                         ${cinematic.transition ? `<p style="font-size: 0.75rem; color: var(--secondary); margin-top: 0.5rem; font-style: italic;"><i data-lucide="scissors" style="width: 12px; height: 12px; display: inline; vertical-align: middle;"></i> Transition: ${cinematic.transition}</p>` : ''}
                     </div>
                 `;
@@ -1269,7 +1284,7 @@
                             <div class="badge-row" style="margin-bottom: 0.5rem;">
                                 <span class="meta-badge badge-character"><i data-lucide="mic" style="width: 10px; height: 10px;"></i> ${charName || 'Narrator'}</span>
                             </div>
-                            <div contenteditable="true" id="scene-text-${i}" class="editable-dialogue" style="font-style: italic; outline: none; padding: 4px; border: 1px solid transparent; border-radius: 4px; transition: border 0.2s;" onfocus="this.style.border='1px solid var(--accent)'; this.style.background='rgba(0,0,0,0.2)';" onblur="this.style.border='1px solid transparent'; this.style.background='transparent';">${txt}</div>
+                            <div contenteditable="true" id="scene-text-${i}" class="editable-dialogue" style="font-style: italic; outline: none; padding: 4px; border: 1px solid transparent; border-radius: 4px; transition: border 0.2s;" onfocus="this.style.border='1px solid var(--accent)'; this.style.background='rgba(0,0,0,0.2)';" onblur="this.style.border='1px solid transparent'; this.style.background='transparent';">${escapeHtml(txt)}</div>
                         </div>
                     `;
 
@@ -1657,7 +1672,8 @@
             const videoData = currentDraft._video_data || {};
             const images = videoData.images || [];
 
-            const textArray = videoData.text || currentDraft.story.split('\n').filter(s => s.trim());
+            const sceneLines = getSceneLines(videoData, currentDraft);
+            const textArray = sceneLines.map(l => l.text);
             const stylingArray = videoData.text_styling || [];
             const cinematicArray = videoData.cinematic || [];
 
@@ -1676,7 +1692,7 @@
                 const txt = textArray[i] || "";
                 const styleMeta = stylingArray[i] || {};
                 const cinematic = cinematicArray[i] || {};
-                const charName = cinematic.speaker || styleMeta.character || "";
+                const charName = cinematic.speaker || styleMeta.character || sceneLines[i]?.character || "";
                 const duration = styleMeta.duration || cinematic.duration || 3.0;
 
                 const leftCol = `
@@ -1692,7 +1708,7 @@
                             <div class="badge-row" style="margin-bottom: 0.5rem;">
                                 <span class="meta-badge badge-character"><i data-lucide="mic" style="width: 10px; height: 10px;"></i> ${charName || 'Narrator'}</span>
                             </div>
-                            <p style="font-style: italic; font-weight: 400; color: var(--primary);">"${txt}"</p>
+                            <p style="font-style: italic; font-weight: 400; color: var(--primary);">"${escapeHtml(txt)}"</p>
                         </div>
                     `;
 
@@ -1986,7 +2002,7 @@
 
                 const { idea_id, version } = getQueryParams();
                 const videoData = currentDraft._video_data || {};
-                const originalTextArray = videoData.text || currentDraft.story.split('\n').filter(s => s.trim());
+                const originalTextArray = getSceneLines(videoData, currentDraft).map(l => l.text);
 
                 originalTextArray.forEach((originalText, i) => {
                     const inputEl = document.getElementById(`scene-text-${i}`);

@@ -165,7 +165,9 @@ import redis
 
 # Initialize Valkey (Redis) Client
 # Make sure Valkey is running locally via Docker on port 6379
-valkey_client = redis.Redis(host="localhost", port=6379, db=0, decode_responses=True)
+valkey_client = redis.Redis(
+    host=os.environ.get("VALKEY_HOST", "localhost"), port=6379, db=0, decode_responses=True
+)
 
 
 def init_baasha():

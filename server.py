@@ -8,7 +8,7 @@ from sqlalchemy.orm import make_transient
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import desc, inspect, func
 from flask_restful import Resource, Api, marshal_with, abort
-from flask import Flask, jsonify, send_from_directory, request
+from flask import Flask, jsonify, send_from_directory, request, has_request_context
 from werkzeug.exceptions import HTTPException
 from elevenlabs.client import ElevenLabs
 import requests
@@ -17,6 +17,8 @@ from flask_restful.reqparse import RequestParser
 from flask_restful import reqparse
 import time
 import os
+import copy
+import re
 import multiprocessing
 import sys
 import threading
@@ -26,7 +28,9 @@ import logging
 import configparser
 
 # Initialize Valkey (Redis) Client for Session Locks
-valkey_client = redis.Redis(host="localhost", port=6379, db=0, decode_responses=True)
+valkey_client = redis.Redis(
+    host=os.environ.get("VALKEY_HOST", "localhost"), port=6379, db=0, decode_responses=True
+)
 
 from datetime import datetime, date, timedelta
 
@@ -169,6 +173,78 @@ def get_model_default(key: str, fallback: str) -> str:
     return baasha_pipeline_config.get().get(key) or fallback
 
 
+def runtime_snapshot() -> Dict[str, Any]:
+    """Process-wide config that load_prod_env sets, for handing to workers.
+
+    macOS and Windows start multiprocessing children with "spawn": the child
+    re-imports this module and never runs load_prod_env, so it would fall back
+    to app_config defaults. Under fork (Linux) restoring is a no-op.
+    """
+    return {
+        "pipeline_config": copy.deepcopy(baasha_pipeline_config.get()),
+        "render_service_creds": copy.deepcopy(render_service_creds),
+        # workers have no request context; render webhooks need the API origin
+        "url_root": request.url_root if has_request_context() else None,
+    }
+
+
+def restore_runtime(snapshot: Optional[Dict[str, Any]]) -> None:
+    """Apply a runtime_snapshot() in a worker process."""
+    global render_service_creds, _worker_url_root
+    if not snapshot:
+        return
+    # app_config is a shared registry other modules hold a reference to
+    baasha_pipeline_config.get().update(snapshot["pipeline_config"])
+    render_service_creds = snapshot["render_service_creds"]
+    _worker_url_root = snapshot.get("url_root")
+
+
+_worker_url_root: Optional[str] = None
+
+
+def worker_url_root() -> str:
+    """API origin for render webhooks, usable outside a request context."""
+    return _worker_url_root or "http://localhost:5000/"
+
+
+def uses_image_grid(requested: Optional[bool], visual_engine: Optional[str]) -> bool:
+    """Lottie scenes are composed only on the image-grid path, so lottie implies it."""
+    return bool(requested) or str(visual_engine or "").startswith("lottie")
+
+
+def _base_character_name(name: str) -> str:
+    """"Karna - Face Shock" / "Karna (young)" -> "karna"."""
+    return re.split(r"\s+-\s+|\s*\(", str(name), maxsplit=1)[0].strip().casefold()
+
+
+def match_speakers_to_characters(speakers, character_names) -> Dict[str, str]:
+    """Map dialogue speaker labels to character-bible entry names.
+
+    Exact (case-insensitive) or base-name match wins; several state entries of
+    one person ("Karna - Kneeling", "Karna - Face Shock") map to the first.
+    Otherwise a unique title-suffix match ("Ravana" -> "King Ravana").
+    """
+    names = [str(n) for n in character_names if n]
+    matched: Dict[str, str] = {}
+    for speaker in speakers:
+        key = str(speaker).strip().casefold()
+        if not key:
+            continue
+        direct = [n for n in names if n.casefold() == key or _base_character_name(n) == key]
+        if direct:
+            matched[speaker] = direct[0]
+            continue
+        suffix = [n for n in names if n.casefold().endswith(f" {key}")]
+        if len(suffix) == 1:
+            matched[speaker] = suffix[0]
+    return matched
+
+
+def resolve_image_engine(requested: Optional[str], cached: Optional[str]) -> str:
+    """Request value, else the draft's cached value, else [MODELS] IMAGE_ENGINE."""
+    return requested or cached or get_model_default("image_engine", "cf_flux")
+
+
 def load_prod_env(app):
     global supabase
     global render_service_creds
@@ -245,6 +321,7 @@ def load_prod_env(app):
     )
     baasha_pipeline_config.set("tts_toolkit", tts_service["TOOLKIT"])
     baasha_pipeline_config.set("tts_lang", tts_service.get("LANG", "en"))
+    baasha_pipeline_config.set("tts_voice_locale", tts_service.get("VOICE_LOCALE", ""))
     baasha_pipeline_config.set("coqui_server", tts_service["COQUI"])
     baasha_pipeline_config.set("primary_chatbot", config["PREFS"]["PRIMARY_CHATBOT"])
     baasha_pipeline_config.set(
@@ -252,6 +329,9 @@ def load_prod_env(app):
     )
     baasha_pipeline_config.set(
         "chatbot_judge", config["PREFS"].get("CHATBOT_JUDGE", "")
+    )
+    baasha_pipeline_config.set(
+        "chatbot_summarizer", config["PREFS"].get("SUMMARIZE_CHATBOT", "")
     )
     baasha_pipeline_config.set(
         "image_engine", config.get("MODELS", "IMAGE_ENGINE", fallback="cf_flux")
@@ -585,18 +665,9 @@ class DraftResource(Resource):
                 if isinstance(line, dict) and line.get("character")
             }
 
-        speaker_character_names = {}
-        for speaker in speakers:
-            if speaker in character_names:
-                speaker_character_names[speaker] = speaker
-                continue
-            candidates = [
-                name
-                for name in character_names
-                if name.casefold().endswith(f" {speaker.casefold()}")
-            ]
-            if len(candidates) == 1:
-                speaker_character_names[speaker] = candidates[0]
+        speaker_character_names = match_speakers_to_characters(
+            speakers, character_names
+        )
 
         active_character_names = set(speaker_character_names.values())
         requested_voice_map = requested_voice_map or {}
@@ -770,6 +841,7 @@ class DraftResource(Resource):
                     version,
                     chatbot,
                     app.config["SQLALCHEMY_DATABASE_URI"],
+                    runtime_snapshot(),
                 ),
             )
             background_process.start()
@@ -854,6 +926,7 @@ class DraftResource(Resource):
                     old_stage,
                     args,
                     app.config["SQLALCHEMY_DATABASE_URI"],
+                    runtime_snapshot(),
                 ),
             )
             patch_process.start()
@@ -865,7 +938,10 @@ class DraftResource(Resource):
 
     @staticmethod
     @with_app_context
-    def patch_task(idea_id, version, old_stage, args: RequestParser, db_uri: str):
+    def patch_task(
+        idea_id, version, old_stage, args: RequestParser, db_uri: str, runtime=None
+    ):
+        restore_runtime(runtime)
         log_dir = os.path.join(local_cache, "logs")
         os.makedirs(log_dir, exist_ok=True)
         log_file_path = os.path.join(log_dir, f"{idea_id}_{version}.log")
@@ -2592,8 +2668,10 @@ class DraftResource(Resource):
     # Runs the background job that updates the given draft with supplied data or generated fields
     @staticmethod
     def draft_processing_task(
-        data, idea_prompt, idea_length, target_draft_version, chatbot, db_uri
+        data, idea_prompt, idea_length, target_draft_version, chatbot, db_uri,
+        runtime=None,
     ):
+        restore_runtime(runtime)
         with app.app_context():
             log_dir = os.path.join(local_cache, "logs")
             os.makedirs(log_dir, exist_ok=True)
@@ -2704,8 +2782,8 @@ class DraftResource(Resource):
                 guidance = data.get("guidance", "")
                 video_source = data["video_source"]
 
-                image_engine = data.get("image_engine") or video_data_cache.get(
-                    "image_engine"
+                image_engine = resolve_image_engine(
+                    data.get("image_engine"), video_data_cache.get("image_engine")
                 )
 
                 visual_engine = data.get("visual_engine") or video_data_cache.get(
@@ -2713,6 +2791,9 @@ class DraftResource(Resource):
                 ) or "image"
                 if image_engine and str(image_engine).startswith("lottie"):
                     visual_engine = image_engine
+                data["use_image_grid"] = uses_image_grid(
+                    data.get("use_image_grid"), visual_engine
+                )
 
                 character_reference = data["character_ref"] or None
                 character_reference = parse_user_provided_character(character_reference)
@@ -2959,6 +3040,7 @@ class DraftResource(Resource):
                             style_refs=target_draft.style_reference_urls,
                             prompt_overrides=prompt_overrides,
                             target_duration=data.duration,
+                            director_notes=guidance,
                         )
                         video_data["cinematic"] = cinematic_data
 
@@ -3649,7 +3731,7 @@ class DraftResource(Resource):
                         target_draft.idea_id,
                         target_draft.version,
                         target_draft,
-                        request.url_root,
+                        worker_url_root(),
                     )
                     if success:
                         target_draft.stage = DraftStages.VIDEO_GEN_STARTED

@@ -85,6 +85,5 @@ def seed_edge_voices(
         taken_ids.add(row["voice_id"])
         taken_names.add(row["voice_name"])
         added += 1
-    if added:
-        session.commit()
+    session.commit()  # also ends the read transaction when nothing was added
     return added

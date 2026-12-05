@@ -13,6 +13,7 @@ embedding tier is unavailable (distinct round-robin picks instead).
 
 import re
 
+from .configs import app_config
 from .logger import logging
 from . import text_embeddings
 
@@ -61,7 +62,27 @@ def _gender_ok(char_g, voice_g):
     return char_g == voice_g
 
 
-def _greedy(scores, chars, voices, taken_ids, char_genders, voice_genders):
+_LOCALE_RX = re.compile(r"^[a-z]{2,3}-[A-Z]{2}$")
+
+
+def _voice_locale(v) -> str:
+    tags = v.tags if isinstance(v.tags, (list, tuple)) else []
+    for t in tags:
+        if _LOCALE_RX.match(str(t)):
+            return str(t)
+    m = re.match(r"^([a-z]{2,3}-[A-Z]{2})-", str(getattr(v, "id", "") or ""))
+    return m.group(1) if m else ""
+
+
+def _rank(char_g, voice_g, voice, locale) -> tuple:
+    """Lower is better: a known gender match beats an unknown-gender voice,
+    then the preferred locale (e.g. en-IN) beats others."""
+    gender_rank = 0 if (char_g and voice_g == char_g) else (1 if voice_g is None else 2)
+    locale_rank = 0 if locale and _voice_locale(voice) == locale else 1
+    return (gender_rank, locale_rank)
+
+
+def _greedy(scores, chars, voices, taken_ids, char_genders, voice_genders, locale=""):
     """scores: matrix [len(chars)][len(voices)]. Returns {name: voice}."""
     out = {}
     for ci, char in enumerate(chars):
@@ -74,41 +95,47 @@ def _greedy(scores, chars, voices, taken_ids, char_genders, voice_genders):
                 continue
             if not _gender_ok(char_genders.get(ci), voice_genders.get(vi)):
                 continue
-            candidates.append((scores[ci][vi], vi))
+            rank = _rank(char_genders.get(ci), voice_genders.get(vi), v, locale)
+            candidates.append((rank, -scores[ci][vi], vi))
         if not candidates:
             continue
-        candidates.sort(key=lambda x: -x[0])
-        best = voices[candidates[0][1]]
+        candidates.sort(key=lambda x: (x[0], x[1]))
+        best = voices[candidates[0][2]]
         out[name] = best
         taken_ids.add(best.id)
     return out
 
 
-def _fallback_auto(chars, voices, taken_ids, voice_genders):
-    """Distinct round-robin picks when embeddings are unavailable."""
+def _fallback_auto(chars, voices, taken_ids, voice_genders, locale=""):
+    """Distinct best-ranked picks when embeddings are unavailable."""
     out = {}
     for char in chars:
         name = str(char.get("name") or "")
         if not name or name in out:
             continue
         g = _gender_of_character(char)
-        eligible = [
-            v for vi, v in enumerate(voices)
-            if v.id not in taken_ids
-            and _gender_ok(g, voice_genders[vi])
-        ]
+        eligible = sorted(
+            (
+                (_rank(g, voice_genders[vi], v, locale), vi)
+                for vi, v in enumerate(voices)
+                if v.id not in taken_ids and _gender_ok(g, voice_genders[vi])
+            ),
+        )
         if not eligible:
-            eligible = [v for v in voices if v.id not in taken_ids]
+            eligible = [((9, 9), vi) for vi, v in enumerate(voices) if v.id not in taken_ids]
         if not eligible:
             break
-        pick = eligible[len(out) % len(eligible)]
+        pick = voices[eligible[0][1]]
         out[name] = pick
         taken_ids.add(pick.id)
     return out
 
 
 def pick_automatic_voices(
-    characters: list, voices: list, taken: dict | None = None
+    characters: list,
+    voices: list,
+    taken: dict | None = None,
+    preferred_locale: str | None = None,
 ) -> dict:
     """Return {character_name: Voice} for characters that lack a voice.
 
@@ -128,6 +155,11 @@ def pick_automatic_voices(
     if not chars or not voices:
         return {}
 
+    locale = (
+        app_config.get().get("tts_voice_locale") or ""
+        if preferred_locale is None
+        else preferred_locale
+    )
     taken_ids = {v.id for v in (taken or {}).values()}
     char_genders = {i: _gender_of_character(c) for i, c in enumerate(chars)}
     voice_texts = [_voice_query(v) for v in voices]
@@ -163,7 +195,7 @@ def pick_automatic_voices(
 
     if scores is not None:
         picked = _greedy(
-            scores, chars, voices, taken_ids, char_genders, voice_genders
+            scores, chars, voices, taken_ids, char_genders, voice_genders, locale
         )
     else:
         picked = {}
@@ -175,7 +207,7 @@ def pick_automatic_voices(
     ]
     if remaining:
         picked.update(
-            _fallback_auto(remaining, voices, taken_ids, voice_genders)
+            _fallback_auto(remaining, voices, taken_ids, voice_genders, locale)
         )
 
     logging.info(

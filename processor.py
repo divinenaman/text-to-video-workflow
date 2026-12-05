@@ -467,6 +467,27 @@ def get_phrase_sound_effects(
 
 
 @errors.log_ctx_errors
+def _query_strings(parsed) -> List[str]:
+    """Search queries from loose LLM JSON: strings, {"query"|"q": ...}, or {"queries": [...]}."""
+    if isinstance(parsed, dict):
+        parsed = parsed.get("queries", parsed.get("query", parsed.get("q")))
+    if isinstance(parsed, str):
+        parsed = [parsed]
+    out = []
+    for item in parsed if isinstance(parsed, list) else []:
+        if isinstance(item, dict):
+            item = item.get("query") or item.get("q")
+        if isinstance(item, str) and item.strip():
+            out.append(item.strip())
+    return out
+
+
+def _search_link(query: str) -> str:
+    from urllib.parse import quote_plus
+
+    return f"https://duckduckgo.com/?q={quote_plus(query)}&ia=web"
+
+
 def build_script_context(chatbot, script):
     """
     Builds a highly grounded context using an iterative 2-turn research agent loop:
@@ -475,11 +496,16 @@ def build_script_context(chatbot, script):
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
+    if not str(script or "").strip():
+        logging.info("build_script_context: empty script, skipping research")
+        return ""
+
     def run_queries(queries_list, max_workers=2):
+        queries_list = _query_strings(queries_list)
         if not queries_list:
             return []
         results = []
-        link = lambda x: f"https://duckduckgo.com/?q={x.replace(' ', '+')}&ia=web"
+        link = _search_link
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             future_to_query = {
                 executor.submit(summarize_page, chatbot, link(q), q): q
@@ -939,6 +965,43 @@ def find_story_characters(
     return filtered
 
 
+def _state_variant_base(name: str) -> str:
+    """"Karna - Face Shock" -> "karna"; age/look variants like "Karna (child)" stay distinct."""
+    return re.split(r"\s+-\s+", str(name or ""), maxsplit=1)[0].strip().casefold()
+
+
+def group_state_variants(characters: List[dict]) -> Dict[int, List[int]]:
+    """{canonical index: [state-variant indices]} - one identity per person."""
+    groups: Dict[int, List[int]] = {}
+    first_by_base: Dict[str, int] = {}
+    for i, char in enumerate(characters):
+        base = _state_variant_base(char.get("name") if isinstance(char, dict) else "")
+        if not base:
+            continue
+        if base in first_by_base:
+            groups[first_by_base[base]].append(i)
+        else:
+            first_by_base[base] = i
+            groups[i] = []
+    return groups
+
+
+def propagate_canonical_urls(characters: List[dict], groups: Dict[int, List[int]]) -> List[dict]:
+    """Copy each canonical portrait to its variants that have no portrait of their own."""
+    out = [dict(c) if isinstance(c, dict) else c for c in characters]
+    for canon, variants in groups.items():
+        url = out[canon].get("url") if isinstance(out[canon], dict) else None
+        if not url:
+            continue
+        for v in variants:
+            if not out[v].get("url"):
+                out[v]["url"] = url
+                out[v]["urls"] = [url]
+                if out[canon].get("image_engine"):
+                    out[v]["image_engine"] = out[canon]["image_engine"]
+    return out
+
+
 def generate_character_bible(
     chatbot,
     story,
@@ -1064,6 +1127,9 @@ def generate_character_bible(
                 char.update(entry)
         return characters
 
+    variant_groups = group_state_variants(characters)
+    state_variants = {v for vs in variant_groups.values() for v in vs}
+
     search_tasks = {}
     for i, char in enumerate(characters):
         # 1. Check if this character matches one from previous references
@@ -1080,6 +1146,8 @@ def generate_character_bible(
 
         if char.get("url"):
             continue
+        if i in state_variants:
+            continue  # shares its person's canonical portrait
 
         # 2. Extract real-world search tasks. The presence of a non-empty
         # 'search' query IS the switch: a query means img2img anchor casting
@@ -1132,7 +1200,7 @@ def generate_character_bible(
     char_ref = {}
 
     for i, char in enumerate(characters):
-        if char.get("url"):
+        if char.get("url") or i in state_variants:
             continue
 
         if i in search_tasks:
@@ -1169,7 +1237,8 @@ def generate_character_bible(
                     )
                     prompts_to_gen.append(upscale)
                     char_indices.append(i)
-                    char_ref[str(i)] = url
+                    # keyed by batch position: batch_refs is built per prompt
+                    char_ref[str(len(char_indices) - 1)] = url
                     continue
 
         desc = char.get("description")
@@ -1223,7 +1292,7 @@ def generate_character_bible(
                 characters[char_idx]["urls"] = [url]
                 characters[char_idx]["image_engine"] = char_image_config["name"]
 
-    return characters
+    return propagate_canonical_urls(characters, variant_groups)
 
 
 def generate_image_prompts_ner(
@@ -2502,6 +2571,47 @@ def build_runtime_budget_instruction(raw_text, target_duration=None):
     return "\n".join(lines)
 
 
+WORDS_PER_SECOND = 3.0  # screenplay prompt: 1s per 3 words + 1.5s breathing room
+DIALOGUE_BREATH_S = 1.5
+
+
+def _dialogue_duration(sentence: str, llm_duration) -> float:
+    """Dialogue shot length: the LLM's value, but never shorter than the line takes to say."""
+    floor = len(str(sentence or "").split()) / WORDS_PER_SECOND + DIALOGUE_BREATH_S
+    try:
+        given = float(llm_duration)
+    except (TypeError, ValueError):
+        return floor
+    return max(given, floor)
+
+
+_NUMBERED_BEAT = re.compile(r"^\s*(\d{1,3})[.)]\s+\S", re.MULTILINE)
+
+
+def count_numbered_beats(raw_text: str) -> int:
+    """Numbered shots/beats in a scene breakdown ("1. ...", "2) ..."), else 0."""
+    return len(_NUMBERED_BEAT.findall(str(raw_text or "")))
+
+
+def _shot_count(j) -> int:
+    shots = j.get("shots") if isinstance(j, dict) else j
+    return len(shots) if isinstance(shots, list) else 0
+
+
+def _parse_shots_json(output: Optional[str]):
+    if not output:
+        return None
+    res = markdown_parse(output, lang="json")
+    if not res:
+        return None
+    try:
+        return json.loads(res)
+    except Exception:
+        from json_repair import repair_json
+
+        return json.loads(repair_json(res))
+
+
 def split_text_into_sentences_with_styling(
     chatbot,
     raw_text,
@@ -2511,6 +2621,7 @@ def split_text_into_sentences_with_styling(
     style_refs=None,
     prompt_overrides=None,
     target_duration=None,
+    director_notes: Optional[str] = None,
 ):
     is_story = content_type == "reel"
 
@@ -2556,6 +2667,12 @@ def split_text_into_sentences_with_styling(
             "to prevent warm-tone token stacking and color cast"
         )
 
+    if director_notes and str(director_notes).strip():
+        quest += (
+            "\n\nDIRECTOR'S NOTES (follow strictly; they override defaults above):\n"
+            + str(director_notes).strip()
+        )
+
     runtime_budget = build_runtime_budget_instruction(raw_text, target_duration)
     if runtime_budget:
         logging.info("runtime budget injected: %s", runtime_budget)
@@ -2592,6 +2709,28 @@ def split_text_into_sentences_with_styling(
             logging.warning(f"split-and-styling attempt {attempt + 1}/3 failed: {e}")
             j = None
             time.sleep(4 * (attempt + 1))
+    expected_beats = count_numbered_beats(raw_text)
+    got = _shot_count(j)
+    if expected_beats and isinstance(j, (dict, list)) and got < expected_beats:
+        # Screenplay judge (deterministic): a scene breakdown's numbered beats
+        # must each survive as a shot; merged/dropped beats lose key actions.
+        logging.warning(
+            "split-and-styling coverage: %d shots for %d numbered beats; re-asking once",
+            got, expected_beats,
+        )
+        retry_quest = quest + (
+            f"\n\nCOVERAGE CHECK FAILED: the breakdown lists {expected_beats} numbered "
+            f"shots/beats but you returned {got}. Return at least {expected_beats} shots, "
+            "covering every numbered item in order, and keep each listed physical "
+            "action as its own shot."
+        )
+        try:
+            j2 = _parse_shots_json(generate_data(chatbot, prompt_key, retry_quest))
+            if _shot_count(j2) > got:
+                j = j2
+        except Exception as e:
+            logging.warning(f"split-and-styling coverage retry failed: {e}")
+
     if not isinstance(j, (dict, list)):
         # LLM outage safety net: keep the draft alive with one shot per
         # sentence (no styling) instead of crashing the pipeline.
@@ -2710,9 +2849,13 @@ def split_text_into_sentences_with_styling(
             motion_prompt = f"{motion_prompt}, dialogue: {sentence}"
 
         # Capture cinematic metadata
+        duration = o.get("duration")
+        if o.get("audio_type") == "dialogue":
+            duration = _dialogue_duration(sentence, duration)
+
         data["cinematic"].append(
             {
-                "duration": o.get("duration"),
+                "duration": duration,
                 "speaker": o.get("speaker"),
                 "motion_prompt": motion_prompt,
                 "shot_type": o.get("shot_type"),
@@ -2903,6 +3046,25 @@ def get_equi_spaced_grid_boxes(num_panels=4, target_dim=1000):
     return [{"box_2d": [0, 0, target_dim, target_dim]}]
 
 
+def _box_coords(val) -> Optional[List[int]]:
+    """[ymin, xmin, ymax, xmax] from a vision-LLM panel box, or None if unusable.
+
+    Accepts {"box_2d"|"box": [...]} or a bare list; values may be strings or
+    nested pairs like [[ymin, xmin], [ymax, xmax]].
+    """
+    box = val.get("box_2d", val.get("box")) if isinstance(val, dict) else val
+    if not isinstance(box, (list, tuple)):
+        return None
+    flat = []
+    for item in box:
+        flat.extend(item if isinstance(item, (list, tuple)) else [item])
+    try:
+        coords = [int(float(v)) for v in flat[:4]]
+    except (TypeError, ValueError):
+        return None
+    return coords if len(coords) == 4 else None
+
+
 def get_img_crops(url, boxes, outdir, target_dim=1000, fallback_num_panels=None):
     # 1. Fetch image from URL
     response = requests.get(url, stream=True)
@@ -2925,21 +3087,13 @@ def get_img_crops(url, boxes, outdir, target_dim=1000, fallback_num_panels=None)
     if not boxes and fallback_num_panels:
         boxes = get_equi_spaced_grid_boxes(fallback_num_panels, target_dim=target_dim)
 
-    for i, val in enumerate(boxes or []):
-        if isinstance(val, dict):
-            box = val.get("box_2d", val.get("box", []))
-        elif isinstance(val, (list, tuple)):
-            box = val
-        else:
+    for i, val in enumerate(boxes if isinstance(boxes, list) else []):
+        box = _box_coords(val)
+        if box is None:
+            logging.warning(f"get_img_crops: skipping unusable panel box {val!r}")
             continue
 
-        if not box or len(box) < 4:
-            continue
-
-        ymin = max(0, min(target_dim, int(box[0])))
-        xmin = max(0, min(target_dim, int(box[1])))
-        ymax = max(0, min(target_dim, int(box[2])))
-        xmax = max(0, min(target_dim, int(box[3])))
+        ymin, xmin, ymax, xmax = (max(0, min(target_dim, v)) for v in box)
 
         if ymax <= ymin or xmax <= xmin:
             continue
@@ -3214,6 +3368,34 @@ def mk_chatbot_img_prompt(img_url, prompt, max_size=1024):
     return BaashaChat.Img(_bytes=final_bytes, text=prompt)
 
 
+def parse_judge_report(output) -> dict:
+    """Judge JSON from a vision LLM; repairs small syntax slips (missing commas)."""
+    candidates = [markdown_parse(output), output] if output else []
+    last_err = None
+    for raw in candidates:
+        if not raw:
+            continue
+        try:
+            report = json.loads(raw)
+        except Exception as e:
+            last_err = e
+            try:
+                from json_repair import repair_json
+
+                report = json.loads(repair_json(raw))
+            except Exception as e2:
+                last_err = e2
+                continue
+        if isinstance(report, dict) and report:
+            return report
+    logging.error(f"Failed to parse Judge report: {last_err} | Output: {output}")
+    return {
+        "consistency_score": 0,
+        "holistic_critique": "Failed to parse judge output.",
+        "error": str(last_err),
+    }
+
+
 def judge_image_grid(
     grid_url,
     grid_refs,
@@ -3302,22 +3484,9 @@ The JSON panel indices are one-based positions within the supplied grid, in read
     prompts.append(grid_img)
 
     output = chatbot.fetch_text(prompts)
-
-    try:
-        try:
-            report = json.loads(markdown_parse(output))
-        except Exception:
-            report = json.loads(output)
-
-        logging.info(f"Grid Audit Complete. Score: {report.get('consistency_score')}")
-        return report
-    except Exception as e:
-        logging.error(f"Failed to parse Judge report: {e} | Output: {output}")
-        return {
-            "consistency_score": 0,
-            "holistic_critique": "Failed to parse judge output.",
-            "error": str(e),
-        }
+    report = parse_judge_report(output)
+    logging.info(f"Grid Audit Complete. Score: {report.get('consistency_score')}")
+    return report
 
 
 def refine_and_fix_grid(

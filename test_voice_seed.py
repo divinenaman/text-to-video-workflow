@@ -122,3 +122,10 @@ def test_bundled_catalog_has_english_voices_of_both_genders():
     genders = {voice_matcher.gender_of(r["description"]) for r in rows}
     assert len(rows) >= 20
     assert genders == {"female", "male"}
+
+
+def test_seed_leaves_no_open_transaction(session):
+    # an idle-in-transaction session at API startup holds a lock on voices
+    voice_seed.seed_edge_voices(session, Voice, "en", CATALOG)
+    assert voice_seed.seed_edge_voices(session, Voice, "en", CATALOG) == 0
+    assert not session.in_transaction()
