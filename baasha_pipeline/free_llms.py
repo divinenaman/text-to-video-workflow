@@ -8,11 +8,14 @@ Providers here only need a free API key:
 """
 
 import base64
+import json
+import time
 from typing import List, Optional
 
 import requests
 
 from .configs import app_config
+from .logger import logging
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
@@ -39,14 +42,15 @@ REQUEST_TIMEOUT = 180
 
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # Live-tested Dec 2026 on a free key, best-first.
-#   text:   nemotron-3.5-lightning ~7s with clean JSON; minimax-m3.1-flash
-#           ~30s; mistral-large-4 ~60s. kimi-k3.1-pro was 503 Overloaded and
-#           glm-5.3-flash timed out; gemma-3-* are 404 for free accounts.
+#   text:   nemotron-3.5-lightning ~3s with thinking off (~28s with it on);
+#           minimax-m3.1-flash ~40s. mistral-large-4 ran >9 min on a
+#           pipeline-sized prompt, so it is not in the chain. kimi-k3.1-pro
+#           was 503 Overloaded, glm-5.3-flash timed out and gemma-3-* are 404
+#           for free accounts.
 #   vision: nemotron-3-nano-omni ~3s, nemotron-3.5-super-vl ~7s.
 NVIDIA_TEXT_MODELS = [
     "nvidia/nemotron-3.5-lightning-30b-a3b",
     "minimaxai/minimax-m3.1-flash",
-    "mistralai/mistral-large-4-1t-a52b",
 ]
 NVIDIA_VISION_MODELS = [
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
@@ -56,6 +60,13 @@ NVIDIA_DEFAULT_MODEL = NVIDIA_TEXT_MODELS[0]
 # These are reasoning models: thinking tokens count against max_tokens, and a
 # small budget ends with an empty answer.
 NVIDIA_MAX_TOKENS = 8192
+# Text requests turn thinking off: same output quality for the pipeline's
+# structured prompts, roughly 10x faster. Vision keeps the model defaults.
+NVIDIA_TEXT_EXTRA = {"chat_template_kwargs": {"enable_thinking": False}}
+# Wall-clock budget per model. requests' timeout is per socket read, and a
+# proxy that trickles bytes (seen behind Zscaler) keeps a dead call alive.
+NVIDIA_DEADLINE_S = 120
+NVIDIA_CONNECT_TIMEOUT_S = 10
 
 
 def get_key(name: str) -> Optional[str]:
@@ -177,6 +188,30 @@ def openrouter_fetch_text(
     raise Exception(f"openrouter exhausted all models - {last_err}")
 
 
+def _nvidia_post(key: str, payload: dict) -> tuple:
+    """POST to NIM, reading the body under a wall-clock deadline.
+
+    Returns ``(status_code, body_text)``; raises TimeoutError past the deadline.
+    """
+    start = time.monotonic()
+    resp = requests.post(
+        f"{NVIDIA_BASE_URL}/chat/completions",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        json=payload,
+        timeout=(NVIDIA_CONNECT_TIMEOUT_S, NVIDIA_DEADLINE_S),
+        stream=True,
+    )
+    try:
+        body = bytearray()
+        for chunk in resp.iter_content(chunk_size=8192):
+            body.extend(chunk)
+            if time.monotonic() - start > NVIDIA_DEADLINE_S:
+                raise TimeoutError(f"no complete answer within {NVIDIA_DEADLINE_S}s")
+    finally:
+        resp.close()
+    return resp.status_code, body.decode("utf-8", errors="replace")
+
+
 def nvidia_fetch_text(
     key: str,
     ctx: Optional[list],
@@ -198,38 +233,21 @@ def nvidia_fetch_text(
         candidates = NVIDIA_VISION_MODELS if imgs else NVIDIA_TEXT_MODELS
     last_err = None
 
+    extra = {} if imgs else NVIDIA_TEXT_EXTRA
+
     for cand in candidates:
+        payload = {"model": cand, "messages": messages, "max_tokens": NVIDIA_MAX_TOKENS, **extra}
         try:
-            resp = requests.post(
-                f"{NVIDIA_BASE_URL}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": cand,
-                    "messages": messages,
-                    "max_tokens": NVIDIA_MAX_TOKENS,
-                },
-                timeout=REQUEST_TIMEOUT,
-            )
+            status, body = _nvidia_post(key, payload)
+            if status != 200:
+                raise Exception(f"HTTP {status} - {body[:300]}")
+            content = _extract_content(json.loads(body))
+            if not content.strip():
+                raise Exception("empty answer (reasoning used the token budget?)")
+            return content
         except Exception as e:
             last_err = f"{cand}: {e}"
-            continue
-
-        if resp.status_code != 200:
-            last_err = f"{cand}: HTTP {resp.status_code} - {resp.text[:300]}"
-            continue
-
-        try:
-            content = _extract_content(resp.json())
-        except Exception as e:
-            last_err = f"{cand}: {e}"
-            continue
-        if not content.strip():
-            last_err = f"{cand}: empty answer (reasoning used the token budget?)"
-            continue
-        return content
+            logging.warning(f"nvidia: {last_err}")
 
     raise Exception(f"nvidia exhausted all models - {last_err}")
 
