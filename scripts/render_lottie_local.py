@@ -43,10 +43,15 @@ def fetch_json(url: str) -> dict:
         return json.load(r)
 
 
-def load_video_data_from_db(idea_id: str, version: str) -> dict:
+def load_config() -> configparser.ConfigParser:
+    """config.ini with config.secrets.ini layered on top (same as the API server)."""
     cfg = configparser.ConfigParser()
-    cfg.read(os.path.join(ROOT, "config.ini"))
-    db = cfg["DATABASE-DEV"]
+    cfg.read([os.path.join(ROOT, "config.ini"), os.path.join(ROOT, "config.secrets.ini")])
+    return cfg
+
+
+def load_video_data_from_db(idea_id: str, version: str) -> dict:
+    db = load_config()["DATABASE-DEV"]
     import psycopg2
 
     conn = psycopg2.connect(
