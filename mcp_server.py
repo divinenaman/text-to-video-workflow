@@ -231,6 +231,11 @@ def init_baasha():
             for k in config["SECRETS"].get("OPENROUTER_KEY", "").split(",")
             if k.strip()
         ]
+        baasha_pipeline_auth_config["nvidia_key"] = [
+            k.strip()
+            for k in config["SECRETS"].get("NVIDIA_KEY", "").split(",")
+            if k.strip()
+        ]
         baasha_pipeline_auth_config["cloudflare_token"] = [
             k.strip()
             for k in config["SECRETS"].get("CLOUDFLARE_API_TOKEN", "").split(",")

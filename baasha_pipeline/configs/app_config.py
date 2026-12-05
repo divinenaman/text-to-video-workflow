@@ -39,6 +39,7 @@ app_config = {
         "groq_key": None,
         "openrouter_key": None,
         "cloudflare_token": None,
+        "nvidia_key": None,
         "cloudflare_account_id": "",
         "pollinations_key": None,
         "fal_token": None,

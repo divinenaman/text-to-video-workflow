@@ -22,7 +22,10 @@ Set `PRIMARY_CHATBOT` in `config.ini [PREFS]` to one of:
 | `groq` | Groq `qwen/qwen3.8-27b` (vision, 3 img/req) | 30 RPM · 1K RPD · 8K TPM | `GROQ_KEY` |
 | `openrouter` | OpenRouter free models (auto fallback chain, see below) | 20 RPM · 50 RPD (1,000 RPD after any $10+ top-up ever) | `OPENROUTER_KEY` |
 | `openrouter#<model>` | OpenRouter, pinned model (no fallback) | same | `OPENROUTER_KEY` |
-| `cloudflare` | Cloudflare Workers AI `@cf/meta/llama-4-scout-17b-16e-instruct` | ~10K Neurons/day (shared pool) | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` || `gemini` | Google Gemini Flash free tier | unpublished, per-project (check AI Studio) | `GOOGLE_GENAI_KEY` |
+| `cloudflare` | Cloudflare Workers AI `@cf/meta/llama-4-scout-17b-16e-instruct` | ~10K Neurons/day (shared pool) | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` |
+| `nvidia` | NVIDIA NIM: `nemotron-3.5-lightning` text (fallback `minimax-m3.1-flash`, `mistral-large-4`), `nemotron-3-nano-omni` vision (fallback `nemotron-3.5-super-vl`) | ~40 RPM, prototyping use | `NVIDIA_KEY` (phone-verified, no card) |
+| `nvidia#<model>` | NVIDIA NIM, pinned model (no fallback) | same | `NVIDIA_KEY` |
+| `gemini` | Google Gemini Flash free tier | unpublished, per-project (check AI Studio) | `GOOGLE_GENAI_KEY` |
 | `ollama#<model>` | Local Ollama (e.g. `ollama#llama3.2-vision`) | unlimited | none |
 
 `PRIMARY_CHATBOT` also accepts a **comma-separated fallback chain**, tried
@@ -52,6 +55,22 @@ OpenRouter free-model status (live-tested Oct 2026) — `openrouter#` tries thes
 | `nvidia/nemotron-3-nano-omni*:free` | ❌ 502, upstream exhausted |
 
 Only 7 of OpenRouter's 14 free models accept images; the other 4 are text-only.
+
+NVIDIA NIM status (live-tested Dec 2026 on a free key) — `nvidia` tries these in order:
+
+| Model | Status |
+| --- | --- |
+| `nvidia/nemotron-3.5-lightning-30b-a3b` | ✅ text default — ~5-7s, clean JSON |
+| `minimaxai/minimax-m3.1-flash` | ✅ text fallback — ~30s |
+| `mistralai/mistral-large-4-1t-a52b` | ✅ text fallback — ~60s |
+| `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | ✅ vision default — ~3s |
+| `nvidia/nemotron-3.5-super-vl-120b-a12b` | ✅ vision fallback — ~7s |
+| `moonshotai/kimi-k3.1-pro` | ⚠️ 503 Overloaded (queue limit) |
+| `z-ai/glm-5.3-flash` | ⚠️ timed out at 120s |
+| `google/gemma-3-*` | ❌ 404 for free accounts |
+
+They are reasoning models: requests use `max_tokens = 8192`, because a small
+budget is spent on thinking and returns an empty answer (treated as a failure).
 
 Notes:
 
@@ -134,6 +153,7 @@ Put real keys in **`config.secrets.ini`** (gitignored, loaded on top of
 OPENROUTER_KEY =            # free, no card
 CLOUDFLARE_ACCOUNT_ID =     # free, no card
 CLOUDFLARE_API_TOKEN =      # free, no card
+NVIDIA_KEY =                # free at build.nvidia.com (phone verification)
 POLLINATIONS_KEY =          # optional, keyless works without it
 ```
 

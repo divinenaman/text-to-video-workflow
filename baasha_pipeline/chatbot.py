@@ -21,7 +21,8 @@ LLM_OPENROUTER = "openrouter"
 LLM_CLOUDFLARE = "cloudflare"
 LLM_POLLINATIONS = "pollinations"
 LLM_GEMINI_REST = "gemini_rest"
-LLM_STATELESS = (LLM_GROQ, LLM_OPENROUTER, LLM_CLOUDFLARE, LLM_POLLINATIONS, LLM_GEMINI_REST)
+LLM_NVIDIA = "nvidia"
+LLM_STATELESS = (LLM_GROQ, LLM_OPENROUTER, LLM_CLOUDFLARE, LLM_POLLINATIONS, LLM_GEMINI_REST, LLM_NVIDIA)
 LLM_PROVIDERS = (
     LLM_GEMINI,
     LLM_GEMMA,
@@ -32,6 +33,7 @@ LLM_PROVIDERS = (
     LLM_CLOUDFLARE,
     LLM_POLLINATIONS,
     LLM_GEMINI_REST,
+    LLM_NVIDIA,
 )
 
 
@@ -355,6 +357,32 @@ class ChatInterface:
             if len(keys) > 1:
                 self.llm_fallback = ChatInterface(llm_name, keys[1:])
 
+        elif llm_name_split[0] == LLM_NVIDIA:
+            # nvidia#<model> format; default runs the verified fallback chain
+            if not keys:
+                keys = get_keys("nvidia_key")
+            keys = [k for k in (keys or []) if k]
+
+            if not keys:
+                raise Exception(
+                    "BaashaChatInterface: NVIDIA key not found! "
+                    "Set NVIDIA_KEY in config.secrets.ini (free at build.nvidia.com)."
+                )
+
+            self.llm_service = LLM_NVIDIA
+            self.llm = keys[0]
+            self.llm_name = (
+                llm_name_split[1]
+                if len(llm_name_split) > 1
+                else free_llms.NVIDIA_DEFAULT_MODEL
+            )
+            self.ctx = []
+            # free tier is ~40 requests/min
+            self.rate_limiter = {"timeout": 2, "last_req": None}
+
+            if len(keys) > 1:
+                self.llm_fallback = ChatInterface(llm_name, keys[1:])
+
         else:
             raise Exception(f"BaashaChatInterface: Model ({llm_name}) not found!!")
 
@@ -623,7 +651,7 @@ class ChatInterface:
             return t
 
         elif self.llm_service in (
-            LLM_OPENROUTER, LLM_CLOUDFLARE, LLM_POLLINATIONS, LLM_GEMINI_REST
+            LLM_OPENROUTER, LLM_CLOUDFLARE, LLM_POLLINATIONS, LLM_GEMINI_REST, LLM_NVIDIA
         ):
             return self._free_fetch_text(
                 p,
@@ -724,7 +752,7 @@ class ChatInterface:
         system_prompt: Optional[str] = None,
         custom_model: Optional[str] = None,
     ):
-        """Dispatch to the free OpenAI-compatible providers (OpenRouter / Cloudflare)."""
+        """Dispatch to the free OpenAI-compatible providers (OpenRouter / Cloudflare / NVIDIA / ...)."""
         if not self.llm:
             raise Exception(
                 f"BaashaChatInterface: {self.llm_name} API key not configured"
@@ -751,6 +779,10 @@ class ChatInterface:
                 )
             elif self.llm_service == LLM_GEMINI_REST:
                 t = free_llms.gemini_rest_fetch_text(
+                    self.llm, self.ctx, text, imgs, system, model
+                )
+            elif self.llm_service == LLM_NVIDIA:
+                t = free_llms.nvidia_fetch_text(
                     self.llm, self.ctx, text, imgs, system, model
                 )
             else:
@@ -934,6 +966,8 @@ class ChatInterface:
             arr.append(LLM_OPENROUTER)
         if any(get_keys("cloudflare_token")):
             arr.append(LLM_CLOUDFLARE)
+        if any(get_keys("nvidia_key")):
+            arr.append(LLM_NVIDIA)
 
         # add ollama models
         try:

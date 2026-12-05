@@ -4,6 +4,7 @@ Providers here only need a free API key:
 
   - OpenRouter ``:free`` models  -> https://openrouter.ai/keys
   - Cloudflare Workers AI        -> https://dash.cloudflare.com/api-tokens
+  - NVIDIA NIM (build.nvidia.com)-> https://build.nvidia.com (phone-verified key)
 """
 
 import base64
@@ -35,6 +36,26 @@ GEMINI_REST_TIMEOUT = 180
 CLOUDFLARE_MAX_TOKENS = 4096
 
 REQUEST_TIMEOUT = 180
+
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+# Live-tested Dec 2026 on a free key, best-first.
+#   text:   nemotron-3.5-lightning ~7s with clean JSON; minimax-m3.1-flash
+#           ~30s; mistral-large-4 ~60s. kimi-k3.1-pro was 503 Overloaded and
+#           glm-5.3-flash timed out; gemma-3-* are 404 for free accounts.
+#   vision: nemotron-3-nano-omni ~3s, nemotron-3.5-super-vl ~7s.
+NVIDIA_TEXT_MODELS = [
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "minimaxai/minimax-m3.1-flash",
+    "mistralai/mistral-large-4-1t-a52b",
+]
+NVIDIA_VISION_MODELS = [
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+]
+NVIDIA_DEFAULT_MODEL = NVIDIA_TEXT_MODELS[0]
+# These are reasoning models: thinking tokens count against max_tokens, and a
+# small budget ends with an empty answer.
+NVIDIA_MAX_TOKENS = 8192
 
 
 def get_key(name: str) -> Optional[str]:
@@ -154,6 +175,63 @@ def openrouter_fetch_text(
             last_err = f"{cand}: {e}"
 
     raise Exception(f"openrouter exhausted all models - {last_err}")
+
+
+def nvidia_fetch_text(
+    key: str,
+    ctx: Optional[list],
+    text: Optional[str],
+    imgs: Optional[List] = None,
+    system: Optional[str] = None,
+    model: Optional[str] = None,
+) -> str:
+    """NVIDIA NIM chat completions (OpenAI-compatible).
+
+    With no model (or the default), tries the verified text chain, or the
+    vision chain when images are attached. An explicit model is used alone.
+    An empty answer counts as a failure so the next model is tried.
+    """
+    messages = build_messages(ctx, text, imgs, system)
+    if model and model != NVIDIA_DEFAULT_MODEL:
+        candidates = [model]
+    else:
+        candidates = NVIDIA_VISION_MODELS if imgs else NVIDIA_TEXT_MODELS
+    last_err = None
+
+    for cand in candidates:
+        try:
+            resp = requests.post(
+                f"{NVIDIA_BASE_URL}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": cand,
+                    "messages": messages,
+                    "max_tokens": NVIDIA_MAX_TOKENS,
+                },
+                timeout=REQUEST_TIMEOUT,
+            )
+        except Exception as e:
+            last_err = f"{cand}: {e}"
+            continue
+
+        if resp.status_code != 200:
+            last_err = f"{cand}: HTTP {resp.status_code} - {resp.text[:300]}"
+            continue
+
+        try:
+            content = _extract_content(resp.json())
+        except Exception as e:
+            last_err = f"{cand}: {e}"
+            continue
+        if not content.strip():
+            last_err = f"{cand}: empty answer (reasoning used the token budget?)"
+            continue
+        return content
+
+    raise Exception(f"nvidia exhausted all models - {last_err}")
 
 
 def cloudflare_fetch_text(
