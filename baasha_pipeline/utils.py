@@ -13,6 +13,7 @@ from . import (
     object_storage,
     coqui_tts,
     melotts,
+    edge_tts_local,
     errors,
     unreal_speech,
     sarvam_ai,
@@ -248,6 +249,14 @@ def text_to_speech(
             if melotts.tts(t, output_file, lang) is None:
                 logging.info(f"error while melotts for `{t}`, falling back to gtts")
                 gtts.tts(t, output_file, lang)
+
+        elif toolkit == "edge_tts":
+            edge_file, edge_timepoints = edge_tts_local.tts(t, output_file, voice_key, lang)
+            if edge_file is None:
+                logging.info(f"error while edge-tts for `{t}`, falling back to gtts")
+                gtts.tts(t, output_file, lang)
+            else:
+                timepoints = edge_timepoints
 
         elif toolkit == "gtts":
             gtts.tts(t, output_file, lang)

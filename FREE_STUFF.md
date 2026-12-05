@@ -8,6 +8,7 @@ account + free API key (or nothing at all).
 | Kind | Value | Where |
 | --- | --- | --- |
 | `voice_id` | `gtts` | `config.ini [TTS] TOOLKIT` |
+| `tts_toolkit` | `edge_tts` (neural voices + word timings) | `config.ini [TTS] TOOLKIT` or API arg |
 | `avatar_engine` | `gooey_ai` | API arg |
 | `background_music_id` | `10` | API arg |
 | `primary_chatbot` | `groq` | `config.ini [PREFS] PRIMARY_CHATBOT` |
@@ -65,6 +66,26 @@ Notes:
   the fallback, they are wired into `ChatInterface.llm_fallback`.
 - Gemini **image/video/music generation models are paid-only** now — only
   the text/vision Flash models are free.
+
+## Text-to-speech (free)
+
+| Value | Backend | Free limits | Key required |
+| --- | --- | --- | --- |
+| `edge_tts` | Microsoft Edge online neural voices (`edge-tts`) | unpublished; unofficial service | none |
+| `gtts` | Google Translate TTS | unpublished | none |
+
+- `edge_tts` returns **word-level timings**, so subtitles skip the
+  speech-to-text pass that `gtts` needs. Voices sound far more natural.
+- Pick a voice per draft by registering it, then passing its id as `voice_id`:
+  `curl -X POST localhost:5000/voices -H 'Content-Type: application/json'
+  -d '{"voice_id":"en-US-GuyNeural","voice_name":"Guy (Edge)","voice_sample":"","tts_toolkit":"edge_tts"}'`.
+  List all voices with `edge-tts --list-voices`. Any non-Edge `voice_id` uses
+  the default voice for `[TTS] LANG`.
+- It is unofficial and can break: every failure falls back to `gtts`
+  automatically.
+- Behind TLS-inspecting proxies (e.g. Zscaler) the first call fails
+  certificate checks against certifi; it then retries using the OS trust
+  store (`truststore`), scoped to edge-tts only.
 
 ## Image generation (free)
 

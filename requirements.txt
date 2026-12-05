@@ -180,3 +180,5 @@ fal-client==1.0.3
 json-repair==0.64.10
 scikit-learn==1.9.1
 playwright==1.52.0
+edge-tts==7.4.2
+truststore==0.10.5

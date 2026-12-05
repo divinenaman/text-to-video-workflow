@@ -180,7 +180,7 @@ A `stage` value of `-1` typically indicates initialization or pre-story generati
     *   `image_prompts` (list of strings, optional): Explicit list of image prompts to use.
     *   `image_urls` (list of strings, optional): Pre-generated image URLs to use, bypassing image generation for these.
     *   `bgm_name` (string, optional): Name of the background music. Can be used instead of `background_music_id`.
-    *   `tts_toolkit` (string, optional, default: "gtts"): Specifies the Text-to-Speech toolkit (e.g., "gtts", "eleven_labs", "coqui").
+    *   `tts_toolkit` (string, optional, default: "gtts"): Specifies the Text-to-Speech toolkit (e.g., "gtts", "edge_tts", "eleven_labs", "coqui").
     *   `image_engine` (string, optional): Specifies the image generation model/engine (e.g., "goapi_midjourney").
     *   `video_engine` (string, optional): Specifies the video generation model/engine.
     *   `gen_video` (boolean, optional, default: `False`): If `True`, automatically triggers video rendering after draft generation.
@@ -356,7 +356,7 @@ Manages voice samples used for Text-to-Speech (TTS) generation.
     *   `voice_sample` (string, required): A sample of the voice. Can be a URL to an audio file or a special `baasha_file:<path>` indicator.
     *   `tags` (string, optional): Tags associated with the voice sample (e.g., "calm, male, narrator").
     *   `description` (string, optional): A description of the voice sample.
-    *   `tts_toolkit` (string, required): The TTS toolkit used for this voice (e.g., "eleven_labs", "gtts", "coqui").
+    *   `tts_toolkit` (string, required): The TTS toolkit used for this voice (e.g., "eleven_labs", "gtts", "edge_tts", "coqui"). For `edge_tts`, `voice_id` is the Edge voice short name, e.g. `en-US-GuyNeural`.
 *   **Response (Success - 201 Created)**:
     *   The created Voice object.
 *   **Nuances**:
